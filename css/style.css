@@ -2911,3 +2911,6 @@ a:focus-visible, button:focus-visible, [tabindex]:focus-visible { outline: 2px s
 .chat-app { position: fixed; left: 0; right: 0; top: var(--chat-top, 0px); height: var(--chat-h, 100dvh); }
 .chat-all[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff; }
 .chat-composer.everyone .chat-input-wrap { border-color: var(--blue); box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 28%, transparent); }
+.manage-masters { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.manage-masters > b { font-size: 15px; }
+.master-btn { padding: 8px 14px; font-size: 13px; flex-shrink: 0; }

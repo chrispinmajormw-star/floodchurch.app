@@ -35,7 +35,7 @@ export async function renderGrowth() {
   if (!user) return;
   bootApp({ back: true, backHref: "index.html", rightIcon: null, title: "Growth Groups" });
 
-  const st = { mine: [], locations: [], countByLocation: new Map(), groupsByLocation: new Map(), staff: false, chosen: null, groupsHere: null, loadingHere: false, notice: "", manageOpen: false, failed: false };
+  const st = { mine: [], locations: [], countByLocation: new Map(), groupsByLocation: new Map(), staff: false, chosen: null, groupsHere: null, loadingHere: false, notice: "", manageOpen: false, failed: false, masters: [], found: null, masterQuery: "" };
 
   // ------------------------------------------------------------------ loading
   async function load(prefetchLocation = null) {
@@ -69,6 +69,15 @@ export async function renderGrowth() {
       st.groupsByLocation.set(g.location_id, [...(st.groupsByLocation.get(g.location_id) || []), g]);
     }
     st.staff = Boolean(profRes.data?.is_admin || profRes.data?.is_pastor);
+    if (st.staff) {
+      // the current Master admins (null = the Master admin update hasn't been run yet)
+      try {
+        const m = await supabase.rpc("growth_master_people", { q: null });
+        st.masters = m.error ? null : m.data || [];
+      } catch (e) {
+        st.masters = null;
+      }
+    }
   }
 
   async function openLocation(id) {
@@ -227,7 +236,25 @@ export async function renderGrowth() {
             )
             .join("")}
         </div>
+        ${mastersHTML()}
       </details>`;
+  }
+
+  function mastersHTML() {
+    if (st.masters === null) return `<div class="manage-masters"><b>Master admins</b><p class="manage-hint">Not set up yet. Run supabase-growth-master.sql in Supabase.</p></div>`;
+    const row = (p, act) => `<div class="manage-item"><span>${escapeHtml(p.name || "Member")}</span><button type="button" class="btn ${act === "master-add" ? "btn-primary" : "btn-outline"} master-btn" data-action="${act}" data-id="${escapeHtml(p.user_id)}">${act === "master-add" ? "Make Master admin" : "Remove"}</button></div>`;
+    const found = st.found === null ? "" : st.found.length ? st.found.map((p) => (p.is_master ? row(p, "master-remove") : row(p, "master-add"))).join("") : `<p class="manage-hint">Nobody found with that name.</p>`;
+    return `
+      <div class="manage-masters">
+        <b>Master admins</b>
+        <p class="manage-hint">A Master admin can send one announcement or file to ALL Growth Groups. They also need to be a member of at least one group to use it.</p>
+        ${st.masters.length ? st.masters.map((p) => row(p, "master-remove")).join("") : '<p class="manage-hint">No Master admins yet.</p>'}
+        <form class="manage-form" data-form="master-search">
+          <label for="master-q">Find a person by name</label>
+          <div class="manage-row"><input class="auth-input" id="master-q" name="q" maxlength="60" placeholder="e.g. Grace" value="${escapeHtml(st.masterQuery)}" required><button class="btn btn-primary" type="submit">Search</button></div>
+        </form>
+        ${found}
+      </div>`;
   }
 
   function render() {
@@ -292,16 +319,36 @@ export async function renderGrowth() {
       const g = [...st.groupsByLocation.values()].flat().find((x) => x.id === id);
       const name = window.prompt("New name for this group", g ? g.name : "");
       if (name && name.trim()) staffDo(supabase.from("growth_groups").update({ name: name.trim() }).eq("id", id));
+    } else if (action === "master-add" || action === "master-remove") {
+      const make = action === "master-add";
+      const p = [...(st.found || []), ...(st.masters || [])].find((x) => x.user_id === id);
+      if (make && !window.confirm(`Make ${p ? p.name : "this person"} a Master admin? They will be able to send announcements to ALL Growth Groups.`)) return;
+      st.manageOpen = true;
+      const { error } = await supabase.rpc("growth_set_master", { target: id, make });
+      st.notice = error ? friendlyGrowthError(error) : "";
+      if (st.found) st.found = st.found.map((x) => (x.user_id === id ? { ...x, is_master: make } : x));
+      await reloadAndRender();
     } else if (action === "delete-group") {
       const g = [...st.groupsByLocation.values()].flat().find((x) => x.id === id);
       if (window.confirm(`Delete the group "${g ? g.name : ""}" and all of its messages? This can't be undone.`)) staffDo(supabase.from("growth_groups").delete().eq("id", id));
     }
   });
 
-  root.addEventListener("submit", (e) => {
+  root.addEventListener("submit", async (e) => {
     const form = e.target.closest("form[data-form]");
     if (!form) return;
     e.preventDefault();
+    if (form.dataset.form === "master-search") {
+      const q = String((form.elements.q && form.elements.q.value) || "").trim();
+      if (!q) return;
+      st.manageOpen = true;
+      st.masterQuery = q;
+      const r = await supabase.rpc("growth_master_people", { q });
+      st.notice = r.error ? friendlyGrowthError(r.error) : "";
+      st.found = r.error ? null : r.data || [];
+      render();
+      return;
+    }
     const field = (n) => String((form.elements[n] && form.elements[n].value) || "").trim();
     st.manageOpen = true;
     if (form.dataset.form === "add-location") {
