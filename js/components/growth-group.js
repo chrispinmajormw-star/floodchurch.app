@@ -17,6 +17,7 @@ import { hueOf, initialOf, clockTime, layoutMessages, groupUrl, linkify } from "
 import { BUCKET, ACCEPT_DOCS, attachmentPath, createFileUrls, documentInfo, formatSize, prepareAttachment } from "../growth-files.js";
 import { emojiPanelHTML, emojiOnlyCount, insertAtCursor, rememberEmoji } from "../emoji-picker.js";
 import { openPoster } from "../poster-viewer.js";
+import { keepChatInView } from "../viewport-fit.js";
 import { getCurrentPin, pinOf, mapsUrl, directionsUrl, formatCoords, accuracyText, isRough } from "../growth-location.js";
 
 const PAGE = 40; // messages loaded at a time
@@ -31,6 +32,7 @@ export function friendlyChatError(error, context = "") {
   if (/growth_messages_location_check/i.test(msg)) return "That location can't be shared.";
   if (/bucket not found/i.test(msg)) return "File sharing isn't switched on yet. Ask an admin to run the file-sharing update.";
   if (/schema cache|could not find the .{0,60}column|attachment_(path|name|kind|mime|size)/i.test(msg)) return "File sharing isn't fully set up yet. Ask an admin to run the file-sharing update.";
+  if (/growth_broadcast|growth_master_admins|only a master admin/i.test(msg)) return /only a master admin/i.test(msg) ? "Only a Master admin can send to all groups." : "Sending to all groups isn't set up yet. Ask an admin to run the Master admin update.";
   if (/sending messages very quickly/i.test(msg)) return "You're sending messages very quickly. Please wait a moment.";
   if (/exceeded the maximum|payload too large|too large|bigger than/i.test(msg)) return "That file is too big (10 MB is the most).";
   if (/mime type|not supported|invalid_mime/i.test(msg)) return "That kind of file can't be sent.";
@@ -50,6 +52,7 @@ function skeletonHTML() {
 }
 
 export async function renderGrowthGroup() {
+  keepChatInView(); // the page is always exactly the visible size: the top bar and typing area can't be pushed away
   const root = document.getElementById("chat-root");
   root.innerHTML = skeletonHTML();
   const user = await requireAuth();
@@ -65,13 +68,13 @@ export async function renderGrowthGroup() {
   // ------------------------------------------------------------------ what we know
   const files = createFileUrls(supabase);
   const st = {
-    group: null, place: "", role: null, staff: false, me: { id: user.id, name: "" }, messages: [], hasMore: false, members: [], announce: false,
+    group: null, place: "", role: null, staff: false, master: false, everyone: false, me: { id: user.id, name: "" }, messages: [], hasMore: false, members: [], announce: false,
     firstUnreadId: null, unseen: 0, sheetOpen: false, lastServerAt: null, channel: null, pollTimer: null, readTimer: null, noteTimer: null, tmp: 0,
     tray: null, preparing: false, panel: null, emojiTab: null, localByPath: new Map(), locToken: 0,
   };
   const isMember = () => st.role !== null;
   const isLeader = () => st.role === "leader";
-  const canAnnounce = () => isLeader() || st.staff;
+  const canAnnounce = () => isLeader() || st.staff || st.master;
   const canChat = () => isMember();
   const canDelete = (m) => m.user_id === st.me.id || isLeader() || st.staff;
 
@@ -87,13 +90,15 @@ export async function renderGrowthGroup() {
       supabase.from("growth_locations").select("id, name"),
       supabase.from("growth_messages").select("*").eq("group_id", gid).order("created_at", { ascending: false }).limit(PAGE + 1),
       supabase.rpc("growth_member_list", { gid }),
+      supabase.from("growth_master_admins").select("user_id").eq("user_id", user.id).maybeSingle(), // am I a Master admin?
     ]);
   } catch (e) {
     root.innerHTML = `<div class="chat-state"><span class="state-icon">${ICONS.users}</span><p class="page-sub">Couldn't open this group. Check your connection and try again.</p><button class="btn btn-primary" id="chat-retry">Try again</button></div>`;
     document.getElementById("chat-retry").addEventListener("click", () => location.reload());
     return;
   }
-  const [groupRes, memberRes, profileRes, placesRes, msgRes, memberList] = loaded;
+  const [groupRes, memberRes, profileRes, placesRes, msgRes, memberList, masterRes] = loaded;
+  st.master = Boolean(masterRes && masterRes.data && !masterRes.error);
   if (!groupRes.data) return notFound();
   st.group = groupRes.data;
   st.role = memberRes.data ? memberRes.data.role : null;
@@ -221,7 +226,7 @@ export async function renderGrowthGroup() {
     if (m.kind === "announcement") {
       return `${unreadMark}
         <article class="announcement" data-id="${escapeHtml(m.id)}">
-          <header>${ICONS.megaphone}<b>Announcement</b><span>${escapeHtml(m.author_name || "Leader")} · ${escapeHtml(clockTime(m.created_at))}</span></header>
+          <header>${ICONS.megaphone}<b>${m.is_broadcast ? "Community announcement" : "Announcement"}</b><span>${escapeHtml(m.author_name || "Leader")} · ${escapeHtml(clockTime(m.created_at))}</span></header>
           ${attachmentHTML(m)}${text}
           ${actionsHTML(m)}
         </article>`;
@@ -362,8 +367,9 @@ export async function renderGrowthGroup() {
         </div>
         <form class="chat-composer${st.announce || announceOnly ? " announcing" : ""}" id="chat-form" autocomplete="off">
           ${canAnnounce() && canChat() ? `<button type="button" class="chat-mode" id="chat-mode" aria-pressed="${st.announce}" aria-label="Send as an announcement" title="Send as an announcement">${ICONS.megaphone}</button>` : ""}
+          ${st.master ? `<button type="button" class="chat-mode chat-all" id="chat-all" aria-pressed="${st.everyone}" aria-label="Send to ALL Growth Groups" title="Send to ALL Growth Groups (Master admin)">${ICONS.users}</button>` : ""}
           <div class="chat-input-wrap">
-            <span class="chat-mode-label" id="chat-mode-label"${st.announce || announceOnly ? "" : " hidden"}>${ICONS.megaphone}Announcement to the whole group</span>
+            <span class="chat-mode-label" id="chat-mode-label"${st.announce || announceOnly ? "" : " hidden"}>${ICONS.megaphone}<span id="chat-mode-text">Announcement to the whole group</span></span>
             <div class="chat-input-row">
               <button type="button" class="chat-icon-btn" id="chat-emoji" aria-label="Emoji" aria-expanded="false">${ICONS.smile}</button>
               <textarea id="chat-input" rows="1" maxlength="${MAX_LENGTH}" placeholder="${announceOnly ? "Write an announcement…" : "Message"}" aria-label="Write a message"></textarea>
@@ -506,10 +512,10 @@ export async function renderGrowthGroup() {
   }
 
   // ------------------------------------------------------------------ sending
-  async function sendMessage(text, kind, attachment) {
+  async function sendMessage(text, kind, attachment, toAll = false) {
     const body = text.trim();
     if (!body && !attachment) return;
-    const temp = { id: `tmp-${++st.tmp}`, group_id: gid, user_id: st.me.id, author_name: st.me.name || "You", kind, body, created_at: new Date().toISOString(), _state: "sending" };
+    const temp = { id: `tmp-${++st.tmp}`, group_id: gid, user_id: st.me.id, author_name: st.me.name || "You", kind, body, created_at: new Date().toISOString(), _state: "sending", _all: toAll, is_broadcast: toAll };
     if (attachment && attachment.kind === "location") {
       Object.assign(temp, { location_lat: attachment.lat, location_lng: attachment.lng, location_accuracy: attachment.accuracy });
     } else if (attachment) {
@@ -531,7 +537,7 @@ export async function renderGrowthGroup() {
       draw();
     };
     if (temp._file && !temp.attachment_path) {
-      const path = attachmentPath(gid, st.me.id, temp.attachment_name);
+      const path = attachmentPath(temp._all ? "_community" : gid, st.me.id, temp.attachment_name); // (one shared copy for every group when sending to all)
       const up = await supabase.storage.from(BUCKET).upload(path, temp._file, { contentType: temp.attachment_mime, cacheControl: "3600", upsert: false });
       if (up.error) return fail(up.error, "upload");
       temp.attachment_path = path; // (kept, so a retry doesn't upload the file again)
@@ -539,7 +545,18 @@ export async function renderGrowthGroup() {
     const row = { group_id: gid, user_id: st.me.id, kind: temp.kind, body: temp.body };
     if (temp.attachment_path) Object.assign(row, { attachment_path: temp.attachment_path, attachment_name: temp.attachment_name, attachment_kind: temp.attachment_kind, attachment_mime: temp.attachment_mime, attachment_size: temp.attachment_size });
     if (temp.location_lat != null) Object.assign(row, { location_lat: temp.location_lat, location_lng: temp.location_lng, location_accuracy: temp.location_accuracy ?? null });
-    const { data, error } = await supabase.from("growth_messages").insert(row).select().single();
+    let data, error;
+    if (temp._all) {
+      // one request: the database puts the same announcement (and the same file) in every Growth Group
+      const r = await supabase.rpc("growth_broadcast", {
+        msg: temp.body, a_path: temp.attachment_path || null, a_name: temp.attachment_name || null, a_kind: temp.attachment_kind || null,
+        a_mime: temp.attachment_mime || null, a_size: temp.attachment_size || null,
+      });
+      error = r.error;
+      data = Array.isArray(r.data) ? r.data.find((x) => x.group_id === gid) : null;
+    } else {
+      ({ data, error } = await supabase.from("growth_messages").insert(row).select().single());
+    }
     const i = st.messages.indexOf(temp);
     if (error || !data) return fail(error);
     if (temp._localUrl && data.attachment_path) st.localByPath.set(data.attachment_path, temp._localUrl); // the picture they just sent doesn't flicker
@@ -572,6 +589,9 @@ export async function renderGrowthGroup() {
     if (!/\S/.test(t.value) && !st.tray) return;
     if (st.preparing) return;
     const kind = !canChat() || st.announce ? "announcement" : "chat";
+    const toAll = st.master && st.everyone;
+    if (toAll && st.tray && st.tray.kind === "location") return note("A location can't be sent to all groups. Send a picture, document or words.");
+    if (toAll && !window.confirm("Send this to ALL Growth Groups?")) return;
     const text = t.value;
     const attachment = st.tray;
     t.value = "";
@@ -580,7 +600,7 @@ export async function renderGrowthGroup() {
     closePanels();
     refreshSend();
     grow();
-    sendMessage(text, kind, attachment);
+    sendMessage(text, kind, attachment, toAll);
   });
   root.addEventListener("change", async (e) => {
     if (e.target.id === "pick-image" || e.target.id === "pick-doc") {
@@ -626,12 +646,22 @@ export async function renderGrowthGroup() {
     // closing the little windows when tapping elsewhere
     if (st.panel && !el.closest("#emoji-panel, #attach-menu, #chat-emoji, #chat-attach")) closePanels();
 
-    if (el.closest("#chat-mode")) {
-      st.announce = !st.announce;
+    if (el.closest("#chat-mode") || el.closest("#chat-all")) {
+      if (el.closest("#chat-all")) {
+        st.everyone = !st.everyone;
+        if (st.everyone) st.announce = true;
+      } else {
+        st.announce = !st.announce;
+        if (!st.announce) st.everyone = false; // no longer an announcement, so no longer for everyone
+      }
       const form = $("chat-form");
-      form.classList.toggle("announcing", st.announce);
-      $("chat-mode").setAttribute("aria-pressed", String(st.announce));
-      $("chat-mode-label").hidden = !st.announce;
+      const on = st.announce || !canChat();
+      form.classList.toggle("announcing", on);
+      form.classList.toggle("everyone", st.everyone);
+      if ($("chat-mode")) $("chat-mode").setAttribute("aria-pressed", String(st.announce));
+      if ($("chat-all")) $("chat-all").setAttribute("aria-pressed", String(st.everyone));
+      $("chat-mode-label").hidden = !on;
+      $("chat-mode-text").textContent = st.everyone ? "Announcement to ALL Growth Groups" : "Announcement to the whole group";
       return;
     }
     if (el.closest("#chat-emoji")) return togglePanel("emoji");
@@ -709,7 +739,7 @@ export async function renderGrowthGroup() {
         if (!window.confirm("Delete this message for everyone?")) return;
         const { data, error } = await supabase.from("growth_messages").delete().eq("id", m.id).select();
         if (error || !data || !data.length) return note(error ? friendlyChatError(error) : "That message couldn't be deleted.");
-        if (m.attachment_path) supabase.storage.from(BUCKET).remove([m.attachment_path]); // tidy up the file too (best effort)
+        if (m.attachment_path && !m.is_broadcast) supabase.storage.from(BUCKET).remove([m.attachment_path]); // tidy up the file too (best effort)
         removeById(m.id);
       } else if (what === "retry") {
         deliver(m);

@@ -2905,3 +2905,9 @@ a:focus-visible, button:focus-visible, [tabindex]:focus-visible { outline: 2px s
 .app { overflow-wrap: anywhere; }
 .sermon-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .event-text, .event-main, .sermon-card, .podcast-row > div, .announcement-row > p, .announcement-text, .list-row > :not(button):not(.icon-btn), .card, .devotion-card { min-width: 0; }
+
+/* Chat page: sized from the measured visible area (see js/viewport-fit.js) so the top bar and the typing area can never be
+   pushed off screen by the keyboard. Falls back to 100dvh when the script has not run. */
+.chat-app { position: fixed; left: 0; right: 0; top: var(--chat-top, 0px); height: var(--chat-h, 100dvh); }
+.chat-all[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff; }
+.chat-composer.everyone .chat-input-wrap { border-color: var(--blue); box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 28%, transparent); }
