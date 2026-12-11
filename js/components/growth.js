@@ -113,7 +113,7 @@ export async function renderGrowth() {
             <span class="chat-row-main">
               <span class="chat-row-top"><b class="chat-row-name">${escapeHtml(g.name)}</b><time class="chat-row-time">${escapeHtml(listTime(g.last_at))}</time></span>
               <span class="chat-row-sub">${ICONS.pin}${escapeHtml(g.location_name)}${g.role === "leader" ? ' · <span class="leader-tag">Leader</span>' : ""}</span>
-              <span class="chat-row-bottom"><span class="chat-row-preview">${g.last_attachment_kind ? `<span class="preview-icon">${g.last_attachment_kind === "image" ? ICONS.image : ICONS.file}</span>` : ""}${escapeHtml(previewText(g))}</span>${g.unread > 0 ? `<span class="unread-badge" aria-label="${g.unread} unread">${g.unread > 99 ? "99+" : g.unread}</span>` : ""}</span>
+              <span class="chat-row-bottom"><span class="chat-row-preview">${g.last_attachment_kind ? `<span class="preview-icon">${g.last_attachment_kind === "image" ? ICONS.image : g.last_attachment_kind === "video" ? ICONS.play : ICONS.file}</span>` : ""}${escapeHtml(previewText(g))}</span>${g.unread > 0 ? `<span class="unread-badge" aria-label="${g.unread} unread">${g.unread > 99 ? "99+" : g.unread}</span>` : ""}</span>
             </span>
           </a>`
           )

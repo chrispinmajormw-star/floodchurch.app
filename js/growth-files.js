@@ -1,15 +1,20 @@
 // growth-files.js — pictures and documents in Growth Group chats.
 //
 // Rules (the database enforces the same ones): pictures (JPG, PNG, WebP, GIF) and documents (PDF, Word, Excel,
-// PowerPoint, text, CSV), at most 10 MB. Pictures are shrunk before sending so they use little mobile data.
+// PowerPoint, text, CSV), at most 10 MB; short videos (MP4, MOV, WebM), at most 50 MB. Pictures are shrunk before sending so they use little mobile data.
 // Files are kept in a PRIVATE storage area; they are opened through short-lived private links, never public ones.
 import { shrinkImage } from "./image-tools.js";
 
 export const BUCKET = "growth-files";
 export const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_PICTURE_BEFORE_SHRINKING = 40 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+export const ACCEPT_VIDEO = "video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.webm";
 export const ACCEPT_DOCS = ".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv";
 
+/** The videos that can be sent: file ending → what the file is. */
+const VIDEO_TYPES = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm" };
+const VIDEO_MIME = new Set(["video/mp4", "video/quicktime", "video/webm"]);
 const IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 
 /** The documents that can be sent: file ending → [what the file is, its short name, a colour group]. */
@@ -26,7 +31,8 @@ export const DOCUMENT_TYPES = {
 };
 
 export const TOO_BIG = "That file is bigger than 10 MB.";
-export const NOT_ALLOWED = "That kind of file can't be sent. Pictures, PDF, Word, Excel, PowerPoint, text and CSV files work.";
+export const VIDEO_TOO_BIG = "That video is bigger than 50 MB. Try a shorter clip.";
+export const NOT_ALLOWED = "That kind of file can't be sent. Pictures, videos (MP4, MOV, WebM), PDF, Word, Excel, PowerPoint, text and CSV files work.";
 
 /** "report.final.PDF" → "pdf" */
 export function extOf(name) {
@@ -58,6 +64,13 @@ export function classifyFile(file) {
     if (file.size > MAX_PICTURE_BEFORE_SHRINKING) return { ok: false, reason: "That picture is too large." };
     if (file.size === 0) return { ok: false, reason: "That file is empty." };
     return { ok: true, kind: "image", mime: type };
+  }
+  const videoMime = VIDEO_MIME.has(type) ? type : type.startsWith("video/") || !type ? VIDEO_TYPES[extOf(file.name)] : null;
+  if (type.startsWith("video/") || (videoMime && !DOCUMENT_TYPES[extOf(file.name)])) {
+    if (!videoMime || (type.startsWith("video/") && !VIDEO_MIME.has(type) && !VIDEO_TYPES[extOf(file.name)])) return { ok: false, reason: "Please choose an MP4, MOV or WebM video." };
+    if (file.size === 0) return { ok: false, reason: "That file is empty." };
+    if (file.size > MAX_VIDEO_BYTES) return { ok: false, reason: VIDEO_TOO_BIG };
+    return { ok: true, kind: "video", mime: VIDEO_MIME.has(type) ? type : videoMime };
   }
   const doc = DOCUMENT_TYPES[extOf(file.name)];
   if (!doc) return { ok: false, reason: NOT_ALLOWED };
@@ -99,6 +112,7 @@ export async function prepareAttachment(file) {
     out = await shrinkImage(file, { maxSide: 1600, quality: 0.82 });
     mime = out.type || mime;
   }
+  if (c.kind === "video") return { file: out, kind: "video", mime, name: displayName(out.name || "video.mp4"), size: out.size };
   if (out.size > MAX_BYTES) throw new Error(c.kind === "image" ? "That picture is still bigger than 10 MB." : TOO_BIG);
   return { file: out, kind: c.kind, mime, name: displayName(out.name || (c.kind === "image" ? "photo.jpg" : "file")), size: out.size };
 }

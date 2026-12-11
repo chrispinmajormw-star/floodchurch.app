@@ -14,7 +14,7 @@ import { supabase } from "../supabaseClient.js";
 import { ICONS } from "../icons.js";
 import { escapeHtml } from "../util.js";
 import { hueOf, initialOf, clockTime, layoutMessages, groupUrl, linkify } from "../growth-util.js";
-import { BUCKET, ACCEPT_DOCS, attachmentPath, createFileUrls, documentInfo, formatSize, prepareAttachment } from "../growth-files.js";
+import { BUCKET, ACCEPT_DOCS, ACCEPT_VIDEO, attachmentPath, createFileUrls, documentInfo, formatSize, prepareAttachment } from "../growth-files.js";
 import { emojiPanelHTML, emojiOnlyCount, insertAtCursor, rememberEmoji } from "../emoji-picker.js";
 import { openPoster } from "../poster-viewer.js";
 import { keepChatInView } from "../viewport-fit.js";
@@ -209,6 +209,10 @@ export async function renderGrowthGroup() {
       const src = m._localUrl || st.localByPath.get(m.attachment_path) || files.peek(m.attachment_path);
       return `<button type="button" class="msg-image${src ? "" : " loading"}${m._state === "sending" ? " uploading" : ""}" data-act="view-image" aria-label="Open the picture"><img class="msg-img" alt="${escapeHtml(m.attachment_name || "Picture")}" data-path="${escapeHtml(m.attachment_path || "")}"${src ? ` src="${escapeHtml(src)}"` : ""} loading="lazy" decoding="async"></button>`;
     }
+    if (m.attachment_kind === "video") {
+      const src = m._localUrl || st.localByPath.get(m.attachment_path) || files.peek(m.attachment_path);
+      return `<div class="msg-video${src ? "" : " loading"}${m._state === "sending" ? " uploading" : ""}"><video class="msg-video-el" controls playsinline preload="metadata" aria-label="${escapeHtml(m.attachment_name || "Video")}" data-path="${escapeHtml(m.attachment_path || "")}"${src ? ` src="${escapeHtml(src)}#t=0.1"` : ""}></video>${m._state === "sending" ? '<span class="video-sending">Sending video…</span>' : '<button type="button" class="video-dl" data-act="open-file" hidden>This phone can\'t play this video. Tap to download it.</button>'}</div>`;
+    }
     const info = documentInfo(m.attachment_name);
     return `<button type="button" class="msg-file" data-act="open-file" aria-label="Open ${escapeHtml(m.attachment_name)}">
       <span class="file-icon tone-${info.tone}">${escapeHtml(info.label)}</span>
@@ -250,7 +254,7 @@ export async function renderGrowthGroup() {
       el.innerHTML = "";
       return;
     }
-    const what = latest.body ? latest.body.replace(/\s+/g, " ").trim() : pinOf(latest) ? "Location pin" : latest.attachment_kind === "image" ? "Photo" : latest.attachment_name || "Attachment";
+    const what = latest.body ? latest.body.replace(/\s+/g, " ").trim() : pinOf(latest) ? "Location pin" : latest.attachment_kind === "image" ? "Photo" : latest.attachment_kind === "video" ? "Video" : latest.attachment_name || "Attachment";
     el.dataset.target = latest.id;
     el.innerHTML = `<span class="pinned-icon">${ICONS.megaphone}</span><span class="pinned-text"><b>Announcement</b><span>${escapeHtml(what)}</span></span><span class="chevron">${ICONS.chevron}</span>`;
     el.hidden = false;
@@ -258,15 +262,15 @@ export async function renderGrowthGroup() {
 
   /** Pictures get their private links in one request, then appear. */
   function hydrate() {
-    const missing = [...root.querySelectorAll("img.msg-img[data-path]")].filter((i) => i.dataset.path && !i.getAttribute("src"));
+    const missing = [...root.querySelectorAll("img.msg-img[data-path], video.msg-video-el[data-path]")].filter((i) => i.dataset.path && !i.getAttribute("src"));
     if (!missing.length) return;
     files.prefetch(missing.map((i) => i.dataset.path)).then(() => {
-      for (const img of root.querySelectorAll("img.msg-img[data-path]")) {
+      for (const img of root.querySelectorAll("img.msg-img[data-path], video.msg-video-el[data-path]")) {
         if (img.getAttribute("src")) continue;
         const url = files.peek(img.dataset.path);
         if (url) {
-          img.src = url;
-          img.closest(".msg-image")?.classList.remove("loading");
+          img.src = img.tagName === "VIDEO" ? `${url}#t=0.1` : url;
+          img.closest(".msg-image, .msg-video")?.classList.remove("loading");
         }
       }
     });
@@ -275,7 +279,19 @@ export async function renderGrowthGroup() {
   function draw({ keepScroll = false } = {}) {
     const before = scrollEl.scrollHeight;
     const top = scrollEl.scrollTop;
+    // a video someone is watching keeps playing when the list is redrawn (a new message arrives): the same element is put back
+    const watching = new Map();
+    for (const v of root.querySelectorAll("video.msg-video-el[data-path]")) {
+      if (v.dataset.path && v.getAttribute("src") && (v.currentTime > 0 || !v.paused)) watching.set(v.dataset.path, { v, playing: !v.paused && !v.ended });
+    }
     $("chat-messages").innerHTML = layoutMessages(st.messages).map(itemHTML).join("");
+    for (const [path, w] of watching) {
+      const fresh = [...root.querySelectorAll("video.msg-video-el[data-path]")].find((x) => x.dataset.path === path);
+      if (!fresh) continue;
+      fresh.replaceWith(w.v);
+      w.v.closest(".msg-video")?.classList.remove("loading");
+      if (w.playing) w.v.play().catch(() => {});
+    }
     $("chat-empty").hidden = st.messages.length > 0;
     $("chat-older").hidden = !st.hasMore;
     drawPinned();
@@ -362,6 +378,7 @@ export async function renderGrowthGroup() {
         <div class="emoji-panel" id="emoji-panel" hidden></div>
         <div class="attach-menu" id="attach-menu" role="menu" hidden>
           <button type="button" role="menuitem" data-attach="image"><span class="attach-icon tone-image">${ICONS.image}</span>Picture</button>
+          <button type="button" role="menuitem" data-attach="video"><span class="attach-icon tone-video">${ICONS.play}</span>Video</button>
           <button type="button" role="menuitem" data-attach="file"><span class="attach-icon tone-file">${ICONS.file}</span>Document</button>
           <button type="button" role="menuitem" data-attach="location"><span class="attach-icon tone-location">${ICONS.pin}</span>Location</button>
         </div>
@@ -373,12 +390,13 @@ export async function renderGrowthGroup() {
             <div class="chat-input-row">
               <button type="button" class="chat-icon-btn" id="chat-emoji" aria-label="Emoji" aria-expanded="false">${ICONS.smile}</button>
               <textarea id="chat-input" rows="1" maxlength="${MAX_LENGTH}" placeholder="${announceOnly ? "Write an announcement…" : "Message"}" aria-label="Write a message"></textarea>
-              <button type="button" class="chat-icon-btn" id="chat-attach" aria-label="Attach a picture, document or location" aria-haspopup="menu" aria-expanded="false">${ICONS.paperclip}</button>
+              <button type="button" class="chat-icon-btn" id="chat-attach" aria-label="Attach a picture, video, document or location" aria-haspopup="menu" aria-expanded="false">${ICONS.paperclip}</button>
             </div>
           </div>
           <button type="submit" class="chat-send" id="chat-send" aria-label="Send" disabled>${ICONS.send}</button>
         </form>
         <input type="file" id="pick-image" accept="image/*" hidden>
+        <input type="file" id="pick-video" accept="${ACCEPT_VIDEO}" hidden>
         <input type="file" id="pick-doc" accept="${ACCEPT_DOCS}" hidden>
       </div>`;
   }
@@ -448,7 +466,7 @@ export async function renderGrowthGroup() {
     const info = documentInfo(t.name);
     tray.innerHTML = `
       <div class="tray-item">
-        ${t.kind === "image" ? `<img class="tray-thumb" alt="Picture to send"${t.previewUrl ? ` src="${escapeHtml(t.previewUrl)}"` : ""}>` : `<span class="file-icon tone-${info.tone}">${escapeHtml(info.label)}</span>`}
+        ${t.kind === "image" ? `<img class="tray-thumb" alt="Picture to send"${t.previewUrl ? ` src="${escapeHtml(t.previewUrl)}"` : ""}>` : t.kind === "video" ? `<span class="file-icon tone-video">${ICONS.play}</span>` : `<span class="file-icon tone-${info.tone}">${escapeHtml(info.label)}</span>`}
         <span class="tray-info"><b>${escapeHtml(t.name)}</b><span>${escapeHtml(formatSize(t.size))}</span></span>
         <button type="button" class="tray-x" id="attach-remove" aria-label="Remove the attachment">${ICONS.x}</button>
       </div>`;
@@ -499,7 +517,7 @@ export async function renderGrowthGroup() {
     refreshSend();
     try {
       const prepared = await prepareAttachment(file);
-      const previewUrl = prepared.kind === "image" && typeof URL !== "undefined" && URL.createObjectURL ? URL.createObjectURL(prepared.file) : null;
+      const previewUrl = (prepared.kind === "image" || prepared.kind === "video") && typeof URL !== "undefined" && URL.createObjectURL ? URL.createObjectURL(prepared.file) : null;
       st.tray = { ...prepared, previewUrl };
       note("");
       renderTray();
@@ -603,7 +621,7 @@ export async function renderGrowthGroup() {
     sendMessage(text, kind, attachment, toAll);
   });
   root.addEventListener("change", async (e) => {
-    if (e.target.id === "pick-image" || e.target.id === "pick-doc") {
+    if (e.target.id === "pick-image" || e.target.id === "pick-video" || e.target.id === "pick-doc") {
       const input = e.target;
       const file = input.files && input.files[0];
       await pickFile(file);
@@ -623,6 +641,12 @@ export async function renderGrowthGroup() {
     "error",
     (e) => {
       if (e.target.matches && e.target.matches("img.msg-img")) e.target.closest(".msg-image")?.classList.add("broken");
+      if (e.target.matches && e.target.matches("video.msg-video-el") && e.target.getAttribute("src")) {
+        const box = e.target.closest(".msg-video"); // (some phones can't play some video types: offer the download instead)
+        if (box) box.classList.add("broken");
+        const dl = box && box.querySelector(".video-dl");
+        if (dl) dl.hidden = false;
+      }
     },
     true
   );
@@ -670,7 +694,7 @@ export async function renderGrowthGroup() {
     if (attach) {
       closePanels();
       if (attach.dataset.attach === "location") return pickLocation(); // (called straight from the tap, so the phone is allowed to ask)
-      $(attach.dataset.attach === "image" ? "pick-image" : "pick-doc").click();
+      $(attach.dataset.attach === "image" ? "pick-image" : attach.dataset.attach === "video" ? "pick-video" : "pick-doc").click();
       return;
     }
     const tab = el.closest("[data-emoji-tab]");
@@ -752,7 +776,7 @@ export async function renderGrowthGroup() {
     }
     // tapping a message opens its Copy / Delete choices (one at a time)
     const bubble = el.closest(".msg-bubble, .announcement");
-    if (bubble) {
+    if (bubble && !el.closest("video")) { // (using a video's play / volume controls doesn't open the Copy / Delete choices)
       const wrap = bubble.closest("[data-id]");
       const open = wrap.classList.contains("selected");
       root.querySelectorAll(".selected").forEach((x) => x.classList.remove("selected"));

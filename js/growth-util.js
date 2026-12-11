@@ -50,6 +50,7 @@ export function previewText(group) {
   let what = text;
   if (group.last_has_location) what = text ? `Location: ${text}` : "Location pin";
   else if (kind === "image") what = text ? `Photo: ${text}` : "Photo";
+  else if (kind === "video") what = text ? `Video: ${text}` : "Video";
   else if (kind === "file") what = `Document: ${text || group.last_attachment_name || "file"}`;
   if (group.last_kind === "announcement") return `Announcement: ${what}`;
   return group.last_author ? `${group.last_author}: ${what}` : what;
